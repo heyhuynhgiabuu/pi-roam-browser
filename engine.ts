@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
+import { isQaAction, type QaAction, QaSession } from "./qa-recorder.ts";
 import { Turns } from "./turns.ts";
 
 // Before a pane connects, agent-only tabs still need a deterministic viewport.
@@ -223,7 +224,7 @@ class Tab {
 	}
 }
 
-type Group = { tabs: Tab[]; active?: Tab; opening?: Promise<void>; agents: number };
+type Group = { tabs: Tab[]; active?: Tab; opening?: Promise<void>; agents: number; qa: QaSession };
 
 // A persistent Chromium profile can only be opened once. Conversations have
 // independent tab groups, but share authentication and the pause: people and agents use
@@ -255,6 +256,7 @@ class Project {
 		if (this.closing) return this.closing;
 		clearTimeout(this.timer);
 		this.expired = true;
+		await Promise.all([...this.groups.values()].map((group) => group.qa.close()));
 		this.blank = undefined;
 		this.groups.clear();
 		const context = this.context;
@@ -270,7 +272,9 @@ class Project {
 	}
 
 	private track(group: Group, page: Page) {
-		const tab = new Tab(page, () => this.access.signal.aborted);
+		const paused = () => this.access.signal.aborted;
+		const tab = new Tab(page, paused);
+		group.qa.attachPage(page, paused);
 		group.tabs.push(tab);
 		group.active = tab;
 		page.on("popup", (popup) => this.track(group, popup));
@@ -360,9 +364,10 @@ class Project {
 		}
 		if (action === "pause") {
 			this.access.abort(new Error("Pi is paused in this browser. Wait for a person to resume it."));
+			for (const group of this.groups.values()) group.qa.onPause();
 			return {};
 		}
-		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0 };
+		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0, qa: new QaSession() };
 		if (this.expired && poll) return command.action === "state" ? { state: await this.state(group) } : { result: [] };
 		this.expired = false;
 		if (agent) group.agents++;
@@ -401,6 +406,16 @@ class Project {
 			if (command.action === "close") await tab.page.close();
 			else group.active = tab;
 			return { result: await this.state(group) };
+		}
+		if (isQaAction(command.action)) {
+			return group.qa.handle(
+				group,
+				command as Extract<Command, { action: QaAction }>,
+				scope,
+				signal,
+				(targetTab, subCommand) => pageAction(targetTab as Tab, subCommand, scope, () => {}, signal),
+				() => this.access.signal.aborted,
+			);
 		}
 		const named = "tab" in command ? command.tab : undefined;
 		const tab = named ? group.tabs.find((tab) => tab.id === named) : group.active;

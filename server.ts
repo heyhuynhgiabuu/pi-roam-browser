@@ -11,6 +11,7 @@ import { Installer } from "./installer.ts";
 import { messages } from "./messages.ts";
 import { browserPlugin } from "./plugin.ts";
 import type { Reply } from "./protocol.ts";
+import { isQaAction } from "./qa-recorder.ts";
 
 const switches = browserPlugin.thingValue(BrowserToolsKind, "switches", switchesValue(BROWSER_SWITCHES));
 const present = allow({});
@@ -55,8 +56,8 @@ export default defineFacet((host) => {
 							installer.start();
 							return answer({ installation: installer.required });
 						}
-						if ((command.action === "upload" || command.action === "download") && !scope.files)
-							throw new Error("File transfer needs hands-on access to This device.");
+						if ((command.action === "upload" || command.action === "download" || isQaAction(command.action)) && !scope.files)
+							throw new Error("File transfer and QA evidence recording need hands-on access to This device.");
 						const installation = installer.required;
 						if (installation) return answer({ installation });
 						return answer(await engine.run(scope, command));

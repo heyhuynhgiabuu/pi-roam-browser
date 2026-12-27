@@ -51,6 +51,20 @@ const descriptions: Record<Tool, string> = {
 	inspect: "Inspect the element at a viewport point: selector, attributes, bounds and computed styles.",
 	upload: "Set a file input by Playwright selector to an existing project-relative file.",
 	download: "Click a Playwright selector and save its download to a new project-relative path in an existing folder.",
+	qa_start:
+		"Start a human-approved, origin-locked non-PROD QA evidence lease (writes manifest.json, host-facts.jsonl, network-errors.jsonl, and PNGs to outDir).",
+	qa_navigate: "Navigate the active tab to a URL inside the approved QA lease origins.",
+	qa_reload: "Reload the active tab within the approved QA lease.",
+	qa_click: "Click a Playwright selector within the approved QA lease.",
+	qa_fill: "Replace an input value within the approved QA lease (text value is never logged to disk).",
+	qa_type: "Type text into the focused element within the approved QA lease (text value is never logged to disk).",
+	qa_key: "Press a Playwright key or chord within the approved QA lease.",
+	qa_read: "Read the active page accessibility tree within the approved QA lease.",
+	qa_checkpoint:
+		"Save a host-verified PNG screenshot with SHA-256 and runtime error counters into the QA Evidence Pack.",
+	qa_diagnostics:
+		"Read redacted runtime errors (HTTP >= 400, GraphQL 200+errors[] / isSuccess:false, console/page errors) recorded during the QA lease.",
+	qa_finish: "Close the active QA lease and write the final manifest.json and report.md Evidence Pack.",
 };
 
 const output: Partial<Record<Tool, Schema>> = {
@@ -81,6 +95,12 @@ function browserTool(session: SessionId, name: Tool): CodeModeTool {
 			if (reply.installation) throw new Error(reply.installation);
 			if (reply.screenshot !== undefined) {
 				const image = { type: "image", mimeType: "image/jpeg", data: reply.screenshot } as const;
+				if (reply.result !== undefined) {
+					return {
+						output: [{ type: "text", text: JSON.stringify(reply.result) }, image],
+						structuredOutput: reply.result as JsonValue,
+					};
+				}
 				return { output: [image], structuredOutput: image };
 			}
 			return answered((reply.result ?? null) as JsonValue);

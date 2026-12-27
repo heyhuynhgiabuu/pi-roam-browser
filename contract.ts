@@ -26,6 +26,17 @@ export const BROWSER_SWITCHES = [
 	"inspect",
 	"upload",
 	"download",
+	"qa_start",
+	"qa_navigate",
+	"qa_reload",
+	"qa_click",
+	"qa_fill",
+	"qa_type",
+	"qa_key",
+	"qa_read",
+	"qa_checkpoint",
+	"qa_diagnostics",
+	"qa_finish",
 ] as const;
 export const BrowserToolsKind = browserPlugin.thing("tools", toolSwitches(BROWSER_SWITCHES, "Browser tools"));
 
