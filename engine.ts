@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
+import { keepFromAsking } from "./blocked.ts";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
 import { isQaAction, type QaAction, QaSession } from "./qa-recorder.ts";
@@ -287,7 +288,8 @@ class Project {
 
 	private async create(group: Group) {
 		this.context ??= this.launch()
-			.then((context) => {
+			.then(async (context) => {
+				await keepFromAsking(context);
 				context.setDefaultTimeout(10_000);
 				context.setDefaultNavigationTimeout(30_000);
 				this.blank = context.pages()[0];

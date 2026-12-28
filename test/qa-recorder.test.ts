@@ -168,6 +168,28 @@ describe("qa-recorder live Playwright E2E", () => {
 				res.end();
 				return;
 			}
+			if (url.pathname === "/qa-passkey") {
+				res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+				res.end(`<!doctype html><html><head><title>QA Passkey</title></head><body>
+  <button id="btn-ok">Click OK</button><div id="status">idle</div>
+  <script>
+    window.passkeyResult = "waiting";
+    navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), timeout: 600000 } })
+      .then(() => { window.passkeyResult = "ok"; }, (e) => { window.passkeyResult = e.name; });
+    document.getElementById('btn-ok').onclick = () => { document.getElementById('status').textContent = 'clicked-ok'; };
+  </script></body></html>`);
+				return;
+			}
+			if (url.pathname === "/qa-blocked-frame") {
+				res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+				res.end(`<!doctype html><html><head><title>QA Blocked Frame</title></head><body>
+  <iframe src="slack:x"></iframe>
+  <button id="btn-ok">Click OK</button><div id="status">idle</div>
+  <script>
+    document.getElementById('btn-ok').onclick = () => { document.getElementById('status').textContent = 'clicked-ok'; };
+  </script></body></html>`);
+				return;
+			}
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html>
 <html>
@@ -429,6 +451,65 @@ describe("qa-recorder live Playwright E2E", () => {
 			await engine.run(scope, { action: "qa_finish" });
 		} finally {
 			rmSync(outDir2, { recursive: true, force: true });
+		}
+
+		// 9. Passkey prompts are declined under QA lease, and qa_reload clears a frame-blocked tab without revoking lease
+		const outDirBlocked = `${outDir}-blocked`;
+		try {
+			await engine.run(scope, {
+				action: "qa_start",
+				ticket: "QA-104",
+				origins: [appOrigin],
+				outDir: outDirBlocked,
+				maxActions: 20,
+			});
+			await engine.run(scope, { action: "qa_navigate", url: `${appOrigin}/qa-passkey`, tcId: "TC-PK" });
+			await new Promise((r) => setTimeout(r, 300));
+			const pkState = await engine.run(scope, { action: "evaluate", script: "window.passkeyResult" });
+			assert.equal(pkState.result, "NotAllowedError");
+			await engine.run(scope, { action: "qa_click", selector: "#btn-ok", tcId: "TC-PK" });
+			const pkText = await engine.run(scope, {
+				action: "evaluate",
+				script: "document.getElementById('status').textContent",
+			});
+			assert.equal(pkText.result, "clicked-ok");
+
+			await engine.run(scope, { action: "qa_navigate", url: `${appOrigin}/qa-blocked-frame`, tcId: "TC-BLK" });
+			await new Promise((r) => setTimeout(r, 700));
+			await assert.rejects(
+				() => engine.run(scope, { action: "qa_click", selector: "#btn-ok", tcId: "TC-BLK" }),
+				/lets no input into this tab/,
+			);
+			await engine.run(scope, { action: "qa_navigate", url: `${appOrigin}/`, tcId: "TC-BLK" });
+			await assert.rejects(
+				() => engine.run(scope, { action: "qa_click", selector: "#btn-500", tcId: "TC-BLK" }),
+				/lets no input into this tab/,
+			);
+			// qa_reload invokes reopen() via about:blank -> goBack()/goto() without triggering blockedNavigations or lease revoke
+			await engine.run(scope, { action: "qa_reload", tcId: "TC-BLK" });
+			await engine.run(scope, { action: "qa_click", selector: "#btn-500", tcId: "TC-BLK" });
+			for (let i = 0; i < 40; i++) {
+				const st = await engine.run(scope, {
+					action: "evaluate",
+					script: "document.getElementById('status')?.textContent",
+				});
+				if (st.result === "500-done") break;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			await engine.run(scope, { action: "qa_finish" });
+			const blockedManifest = JSON.parse(readFileSync(join(outDirBlocked, "manifest.json"), "utf8")) as {
+				status: string;
+				counts: { blockedNavigations: number; httpErrors: number };
+			};
+			assert.equal(blockedManifest.status, "finished");
+			assert.equal(
+				blockedManifest.counts.blockedNavigations,
+				0,
+				"qa_reload reopen() via about:blank must not count as blocked navigation",
+			);
+			assert.ok(blockedManifest.counts.httpErrors >= 1, "qa_click after qa_reload must execute normally on the page");
+		} finally {
+			rmSync(outDirBlocked, { recursive: true, force: true });
 		}
 	});
 });
