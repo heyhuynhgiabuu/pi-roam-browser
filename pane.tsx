@@ -5,7 +5,9 @@ import {
 	CloseIcon,
 	CodeIcon,
 	ComputerIcon,
+	DeleteIcon,
 	DrawIcon,
+	OpenInNewIcon,
 	RefreshIcon,
 	UploadFileIcon,
 } from "@earendil-works/pi-roam/v1/web";
@@ -19,9 +21,24 @@ import { type Run, useBrowser } from "./use-browser.ts";
 
 type BrowserProps = { run: Run; send: (annotations: Annotation[], message: string) => Promise<void> };
 type Note = { id: number; tab: string; annotation: Annotation };
-type Tool = "annotate" | "files" | "elements" | Panel;
+type Tool = "annotate" | "files" | "elements" | "clear" | Panel;
 type Action = (command: Command) => Promise<Reply | undefined>;
 const copyMs = 2000;
+
+export function externalHttpUrl(raw: string | undefined): string | undefined {
+	if (!raw) return undefined;
+	try {
+		const parsed = new URL(raw);
+		return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function httpOrigin(raw: string | undefined): string | undefined {
+	const safe = externalHttpUrl(raw);
+	return safe ? new URL(safe).origin : undefined;
+}
 
 function target(value: string) {
 	if (/^(https?:\/\/|about:blank$)/i.test(value)) return value;
@@ -30,6 +47,7 @@ function target(value: string) {
 
 function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 	const tab = state.tabs.find((t) => t.id === state.active);
+	const externalUrl = externalHttpUrl(tab?.url);
 	const [draft, setDraft] = useState<string>();
 	return (
 		<>
@@ -113,6 +131,18 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 				<button type="submit" disabled={!draft?.trim()}>
 					Go
 				</button>
+				{externalUrl && (
+					<a
+						className={styles.barLink}
+						href={externalUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						title="Open externally"
+						aria-label="Open externally"
+					>
+						<OpenInNewIcon size={16} />
+					</a>
+				)}
 			</form>
 		</>
 	);
@@ -188,6 +218,59 @@ function Files({ act }: { act: Action }) {
 	);
 }
 
+function ClearData({ state, act, close }: { state: BrowserState; act: Action; close: () => void }) {
+	const activeTab = state.tabs.find((t) => t.id === state.active);
+	const origin = httpOrigin(activeTab?.url);
+	const [confirmAll, setConfirmAll] = useState(false);
+	const [busy, setBusy] = useState(false);
+	async function runClear(command: Extract<Command, { action: "clearData" }>) {
+		setBusy(true);
+		try {
+			if (await act(command)) close();
+		} finally {
+			setBusy(false);
+		}
+	}
+	return (
+		<div className={styles.panel}>
+			<div className={styles.row}>
+				<button
+					type="button"
+					disabled={!origin || busy}
+					onClick={() => void runClear({ action: "clearData", scope: "site", origin, tab: state.active })}
+				>
+					Clear this site
+				</button>
+				<span className={styles.mutedText}>{origin ?? "No HTTP(S) site open"}</span>
+			</div>
+			<div className={styles.row}>
+				{!confirmAll ? (
+					<button type="button" disabled={busy} onClick={() => setConfirmAll(true)}>
+						Clear all project data
+					</button>
+				) : (
+					<>
+						<button
+							type="button"
+							className={styles.primary}
+							disabled={busy}
+							onClick={() => void runClear({ action: "clearData", scope: "all" })}
+						>
+							Confirm clear all
+						</button>
+						<button type="button" disabled={busy} onClick={() => setConfirmAll(false)}>
+							Cancel
+						</button>
+					</>
+				)}
+				<span className={styles.clearWarning}>
+					Signs out all conversations sharing this project&apos;s browser profile.
+				</span>
+			</div>
+		</div>
+	);
+}
+
 function Pin({
 	note,
 	index,
@@ -247,6 +330,8 @@ export function BrowserPane({ run, send }: BrowserProps) {
 	const dev = tool === "console" || tool === "errors" || tool === "network" || tool === "elements";
 	const showNotes = tool === "annotate";
 	const paused = state?.control === "paused";
+	const activeTab = state?.tabs.find((t) => t.id === state.active);
+	const externalUrl = externalHttpUrl(activeTab?.url);
 	const size = state && `${state.viewport.width} × ${state.viewport.height}`;
 	async function open(next?: Tool) {
 		setTool(next);
@@ -401,9 +486,51 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						>
 							<UploadFileIcon size={17} />
 						</button>
+						<button
+							type="button"
+							title="Clear data"
+							aria-pressed={tool === "clear"}
+							onClick={() => open(tool === "clear" ? undefined : "clear")}
+						>
+							<DeleteIcon size={16} />
+							Clear data
+						</button>
 					</div>
 					{responsive && <Responsive key={size} state={state} act={act} />}
 					{tool === "files" && <Files act={act} />}
+					{tool === "clear" && (
+						<ClearData
+							key={active}
+							state={state}
+							act={act}
+							close={() => setTool((current) => (current === "clear" ? undefined : current))}
+						/>
+					)}
+					{state.blocked && (
+						<div className={styles.blocked} role="status">
+							<span>{state.blocked}</span>
+							<div className={styles.blockedActions}>
+								<button type="button" onClick={() => act({ action: "reload", tab: state.active })}>
+									Reload tab
+								</button>
+								{externalUrl && (
+									<a
+										className={styles.blockedLink}
+										href={externalUrl}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										Open externally
+									</a>
+								)}
+								{!paused && (
+									<button type="button" onClick={() => act({ action: "pause" })}>
+										Take over
+									</button>
+								)}
+							</div>
+						</div>
+					)}
 					{state.frame && state.active ? (
 						<Screen
 							key={state.active}
@@ -536,11 +663,11 @@ export function BrowserPane({ run, send }: BrowserProps) {
 						</span>
 						{paused ? (
 							<button type="button" className={styles.primary} onClick={() => act({ action: "resume" })}>
-								Resume
+								Hand back
 							</button>
 						) : (
 							<button type="button" onClick={() => act({ action: "pause" })}>
-								Pause Pi
+								{state.control === "agent" ? "Take over" : "Pause Pi"}
 							</button>
 						)}
 					</div>

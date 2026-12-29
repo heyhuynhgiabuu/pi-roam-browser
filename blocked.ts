@@ -116,10 +116,15 @@ export async function isBlocked(page: Page): Promise<boolean> {
 	return true;
 }
 
+const blockedMessage =
+	"Chrome lets no input into this tab, so this did nothing: it waits for an answer to a dialog that can't be shown here. Reload the page to close it.";
+
 export function blocked() {
-	return new Error(
-		"Chrome lets no input into this tab, so this did nothing: it waits for an answer to a dialog that can't be shown here. Reload the page to close it.",
-	);
+	return new Error(blockedMessage);
+}
+
+export function isBlockedError(error: unknown): error is Error {
+	return error instanceof Error && error.message === blockedMessage;
 }
 
 /** Does `act`, real input into `page`, and throws where Chrome let none of it in. */

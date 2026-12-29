@@ -3,7 +3,7 @@ import { afterEach, beforeEach, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent, waitFor } from "@testing-library/dom";
-import { BrowserPane } from "../pane.tsx";
+import { BrowserPane, externalHttpUrl } from "../pane.tsx";
 import type { Annotation, BrowserState, Command, Reply } from "../protocol.ts";
 
 let page: PageStandIns;
@@ -109,7 +109,7 @@ it("leaves Pi's hover alone while it acts; forwards scaled clicks, text, keys an
 	fireEvent.wheel(surface, { clientX: 60, clientY: 120, deltaY: 40 });
 	await click("Pause Pi");
 	await page.screen.findByText("Pi is paused");
-	await click("Resume");
+	await click("Hand back");
 	await page.screen.findByText("You and Pi share this browser");
 	assert.deepEqual(commands, [
 		{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
@@ -214,7 +214,7 @@ it("a page that hangs doesn't hold up pausing Pi or leaving it, and gets nothing
 	hanging.until = hang.promise;
 	for (const key of ["a", "b"]) fireEvent.keyDown(field, { key });
 	await waitFor(() => assert.equal(commands.length, 1));
-	await click("Pause Pi");
+	await click("Take over");
 	await page.screen.findByText("Pi is paused");
 	await click("Reload");
 	fireEvent.keyDown(field, { key: "Enter" });
@@ -468,9 +468,9 @@ it("a finger's tap clicks, its drag scrolls the page and never presses the mouse
 	move(1, 110, 80);
 	await new Promise((resolve) => setTimeout(resolve, 80));
 	up(1, 110, 80);
-	await click("Pause Pi");
+	await click("Take over");
 	await page.screen.findByText("Pi is paused");
-	await click("Resume");
+	await click("Hand back");
 	await page.screen.findByText("You and Pi share this browser");
 	assert.deepEqual(commands, [
 		{ action: "mouse", event: "down", x: 80, y: 140, button: "left" },
@@ -492,7 +492,7 @@ it("a flicked page coasts until a touch anywhere", async () => {
 	up(1, 110, 60);
 	const lifted = commands.length;
 	await waitFor(() => assert.ok(commands.length > lifted + 2));
-	await click("Pause Pi");
+	await click("Take over");
 	await page.screen.findByText("Pi is paused");
 	await new Promise((resolve) => setTimeout(resolve, 300));
 	assert.equal(commands.at(-1)?.action, "pause");
@@ -649,4 +649,46 @@ it("offers a one-click install then opens the first tab", async () => {
 	await page.screen.findByText("Chromium required");
 	await click("Install Chromium");
 	await page.screen.findByAltText("Browser page");
+});
+
+it("filters externalHttpUrl safely and shows external link, blocked banner, status labels, and clear data confirmation", async () => {
+	assert.equal(externalHttpUrl("http://localhost:3000/a"), "http://localhost:3000/a");
+	assert.equal(externalHttpUrl("https://example.com/path?x=1"), "https://example.com/path?x=1");
+	assert.equal(externalHttpUrl("javascript:alert(1)"), undefined);
+	assert.equal(externalHttpUrl("file:///etc/passwd"), undefined);
+	assert.equal(externalHttpUrl("data:text/html,hi"), undefined);
+	assert.equal(externalHttpUrl("about:blank"), undefined);
+	assert.equal(externalHttpUrl(undefined), undefined);
+
+	const { state, commands } = await render();
+	const barLink = await page.screen.findByRole("link", { name: "Open externally" });
+	assert.equal(barLink.getAttribute("href"), url);
+	assert.equal(barLink.getAttribute("target"), "_blank");
+	assert.equal(barLink.getAttribute("rel"), "noopener noreferrer");
+
+	state.blocked = "Chrome lets no input into this tab.";
+	await page.screen.findByText("Chrome lets no input into this tab.");
+	await click("Reload tab");
+	assert.deepEqual(commands.at(-1), { action: "reload" });
+
+	await click("Clear data");
+	await page.screen.findByText("http://localhost:3000");
+	await page.screen.findByText("Signs out all conversations sharing this project's browser profile.");
+	await click("Clear this site");
+	assert.deepEqual(commands.at(-1), {
+		action: "clearData",
+		scope: "site",
+		origin: "http://localhost:3000",
+		tab: "1",
+	});
+	await waitFor(() => assert.equal(page.screen.queryByRole("button", { name: "Clear this site" }), null));
+
+	await click("Clear data");
+	await click("Clear all project data");
+	assert.equal(
+		commands.some((c) => c.action === "clearData" && c.scope === "all"),
+		false,
+	);
+	await click("Confirm clear all");
+	assert.deepEqual(commands.at(-1), { action: "clearData", scope: "all" });
 });

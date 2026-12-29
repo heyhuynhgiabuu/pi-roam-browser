@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, CDPSession, chromium, Frame, Page } from "playwright";
-import { keepFromAsking } from "./blocked.ts";
+import { isBlockedError, keepFromAsking } from "./blocked.ts";
 import { diagnostics, pageAction } from "./browser-page.ts";
 import type { BrowserState, Command, Point, Reply, Scope, Viewport } from "./protocol.ts";
 import { isQaAction, type QaAction, QaSession } from "./qa-recorder.ts";
@@ -42,6 +43,7 @@ class Tab {
 	fitPane = true;
 	scroll?: Point;
 	title = "";
+	blocked?: string;
 	private titleAt = 0;
 	private readonly viewers = new Map<string, Viewer>();
 	/** The stream's newest picture, as it came, and when: the same one again is no change. */
@@ -73,6 +75,7 @@ class Tab {
 	private load(frame: Frame) {
 		this.loads++;
 		this.loaded.set(frame, revision);
+		if (frame === this.page.mainFrame()) this.blocked = undefined;
 		// What is on its way shows the page before. The new one may look the same, so the stream may stay silent.
 		this.streamed = "";
 		clearTimeout(this.still);
@@ -237,13 +240,16 @@ class Project {
 	private timer?: NodeJS.Timeout;
 	private closing?: Promise<void>;
 	private expired = false;
+	private pauseEpoch = 0;
 	private access = new AbortController();
 	private launch: () => Promise<BrowserContext>;
 	private idleMs: number;
+	private profile: string;
 
-	constructor(launch: () => Promise<BrowserContext>, idleMs: number) {
+	constructor(launch: () => Promise<BrowserContext>, idleMs: number, profile: string) {
 		this.launch = launch;
 		this.idleMs = idleMs;
+		this.profile = profile;
 	}
 
 	private touch() {
@@ -254,21 +260,39 @@ class Project {
 	}
 
 	async close() {
-		if (this.closing) return this.closing;
+		return this.shutdown(false);
+	}
+
+	private async shutdown(wipeProfile: boolean) {
+		while (this.closing) await this.closing;
 		clearTimeout(this.timer);
+		this.timer = undefined;
 		this.expired = true;
-		await Promise.all([...this.groups.values()].map((group) => group.qa.close()));
-		this.blank = undefined;
-		this.groups.clear();
+		// Detach live groups, blank tab, and context synchronously before any await so no concurrent
+		// caller can attach to or launch into this profile while shutdown/wipe is running.
+		const groups = [...this.groups.values()];
 		const context = this.context;
+		this.groups.clear();
+		this.blank = undefined;
 		this.context = undefined;
-		if (context) {
-			this.closing = context.then((value) => value.close());
-			try {
-				await this.closing;
-			} finally {
-				this.closing = undefined;
+		const job = (async () => {
+			await Promise.allSettled(groups.map((group) => group.qa.close()));
+			if (context) {
+				await context.then((value) => value.close()).catch(() => {});
 			}
+			if (wipeProfile) await rm(this.profile, { recursive: true, force: true });
+		})();
+		this.closing = job;
+		try {
+			await job;
+		} finally {
+			if (this.closing === job) this.closing = undefined;
+		}
+	}
+
+	private assertActive(conversation: string, group: Group) {
+		if (this.closing || this.groups.get(conversation) !== group) {
+			throw new Error("Browser session was reset while this action was in progress. Try again.");
 		}
 	}
 
@@ -286,20 +310,29 @@ class Project {
 		});
 	}
 
-	private async create(group: Group) {
-		this.context ??= this.launch()
-			.then(async (context) => {
-				await keepFromAsking(context);
-				context.setDefaultTimeout(10_000);
-				context.setDefaultNavigationTimeout(30_000);
-				this.blank = context.pages()[0];
-				return context;
-			})
-			.catch((error) => {
-				this.context = undefined;
-				throw error;
-			});
-		const context = await this.context;
+	private async create(conversation: string, group: Group) {
+		this.assertActive(conversation, group);
+		if (!this.context) {
+			const launched = this.launch()
+				.then(async (context) => {
+					await keepFromAsking(context);
+					context.setDefaultTimeout(10_000);
+					context.setDefaultNavigationTimeout(30_000);
+					this.blank = context.pages()[0];
+					return context;
+				})
+				.catch((error) => {
+					if (this.context === launched) this.context = undefined;
+					throw error;
+				});
+			this.context = launched;
+		}
+		const pending = this.context;
+		const context = await pending;
+		if (this.context !== pending) {
+			throw new Error("Browser session was reset while this action was in progress. Try again.");
+		}
+		this.assertActive(conversation, group);
 		const blank = this.blank;
 		this.blank = undefined;
 		this.track(group, blank ?? (await context.newPage()));
@@ -334,6 +367,7 @@ class Project {
 			control: this.access.signal.aborted ? "paused" : group.agents ? "agent" : "idle",
 			revision: active?.revision ?? 0,
 			scroll: active?.scroll,
+			...(active?.blocked ? { blocked: active.blocked } : {}),
 			frame: frame ? active?.frame : undefined,
 		};
 	}
@@ -341,33 +375,47 @@ class Project {
 	async run(scope: Scope, command: Command): Promise<Reply> {
 		const { agent, conversation } = scope;
 		const { action } = command;
-		if (agent && ["state", "pause", "resume", "install", "fit"].includes(action))
+		if (agent && ["state", "pause", "resume", "install", "fit", "clearData"].includes(action))
 			throw new Error("This action is reserved for people");
-		if (this.closing) await this.closing;
+		while (this.closing) await this.closing;
 		const signal = agent ? this.access.signal : undefined;
 		signal?.throwIfAborted();
 		const poll = !agent && (action === "state" || action === "diagnostics");
-		if (!poll) this.touch();
+		if (!poll && action !== "pause" && !this.access.signal.aborted) this.touch();
 		if (action === "resume") {
+			const epoch = this.pauseEpoch;
 			if (this.access.signal.aborted) {
 				const tabs = [...this.groups.values()].flatMap((group) => group.tabs);
 				await Promise.all(
 					tabs.map((tab) => tab.page.evaluate(() => performance.clearResourceTimings()).catch(() => {})),
 				);
-				for (const group of this.groups.values()) {
-					for (const tab of group.tabs) {
-						tab.stop();
-						tab.logs.clearPrivate();
+				if (this.pauseEpoch === epoch && this.access.signal.aborted) {
+					for (const group of this.groups.values()) {
+						for (const tab of group.tabs) {
+							tab.stop();
+							tab.logs.clearPrivate();
+						}
 					}
+					this.access = new AbortController();
+					this.touch();
 				}
-				this.access = new AbortController();
 			}
 			return {};
 		}
 		if (action === "pause") {
+			this.pauseEpoch += 1;
+			clearTimeout(this.timer);
+			this.timer = undefined;
 			this.access.abort(new Error("Pi is paused in this browser. Wait for a person to resume it."));
 			for (const group of this.groups.values()) group.qa.onPause();
 			return {};
+		}
+		if (action === "clearData" && command.scope === "all") {
+			await this.shutdown(true);
+			return {};
+		}
+		if (action === "clearData" && !this.groups.has(conversation)) {
+			throw new Error(command.tab ? "This tab is closed" : "Open a new browser tab first");
 		}
 		const group: Group = this.groups.get(conversation) ?? { tabs: [], agents: 0, qa: new QaSession() };
 		if (this.expired && poll) return command.action === "state" ? { state: await this.state(group) } : { result: [] };
@@ -376,17 +424,20 @@ class Project {
 		try {
 			const first = !this.groups.has(conversation);
 			if (first) {
-				this.touch();
+				if (!this.access.signal.aborted) this.touch();
 				this.groups.set(conversation, group);
-				group.opening = this.create(group).catch((error) => {
-					this.groups.delete(conversation);
+				group.opening = this.create(conversation, group).catch((error) => {
+					if (this.groups.get(conversation) === group) this.groups.delete(conversation);
 					throw error;
 				});
 			}
 			await group.opening;
 			signal?.throwIfAborted();
-			if (!first && (action === "new" || (action === "navigate" && !group.active))) await this.create(group);
+			this.assertActive(conversation, group);
+			if (!first && (action === "new" || (action === "navigate" && !group.active)))
+				await this.create(conversation, group);
 			signal?.throwIfAborted();
+			this.assertActive(conversation, group);
 			return await this.act(group, command, scope, signal);
 		} finally {
 			if (agent) group.agents--;
@@ -394,6 +445,30 @@ class Project {
 			// from an operation that was still in flight when someone paused.
 			signal?.throwIfAborted();
 		}
+	}
+
+	private async clearSiteData(group: Group, command: Extract<Command, { action: "clearData" }>): Promise<Reply> {
+		const tab = command.tab ? group.tabs.find((t) => t.id === command.tab) : group.active;
+		if (!tab) throw new Error(command.tab ? "This tab is closed" : "Open a new browser tab first");
+		const rawUrl = tab.page.url();
+		const origin = httpOrigin(rawUrl);
+		if (!origin) throw new Error("Only HTTP and HTTPS sites have site data to clear");
+		if (command.origin !== undefined && origin !== command.origin)
+			throw new Error("The tab navigated to a different site before its data was cleared.");
+		await withCdpSession(tab.page, async (cdp) => {
+			await cdp.send("Storage.clearDataForOrigin", { origin, storageTypes: "all" });
+			const urls = rawUrl === origin || rawUrl === `${origin}/` ? [origin] : [origin, rawUrl];
+			const { cookies } = await cdp.send("Network.getCookies", { urls });
+			for (const cookie of cookies) {
+				await cdp.send("Network.deleteCookies", {
+					name: cookie.name,
+					domain: cookie.domain,
+					path: cookie.path,
+					...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {}),
+				});
+			}
+		});
+		return {};
 	}
 
 	private async act(group: Group, command: Command, scope: Scope, signal?: AbortSignal): Promise<Reply> {
@@ -409,13 +484,14 @@ class Project {
 			else group.active = tab;
 			return { result: await this.state(group) };
 		}
+		if (command.action === "clearData") return this.clearSiteData(group, command);
 		if (isQaAction(command.action)) {
 			return group.qa.handle(
 				group,
 				command as Extract<Command, { action: QaAction }>,
 				scope,
 				signal,
-				(targetTab, subCommand) => pageAction(targetTab as Tab, subCommand, scope, () => {}, signal),
+				(targetTab, subCommand) => runPageAction(targetTab as Tab, subCommand, scope, () => {}, signal),
 				() => this.access.signal.aborted,
 			);
 		}
@@ -442,13 +518,61 @@ class Project {
 				throw new Error(changed);
 		}
 		try {
-			return await pageAction(tab, command, scope, check, signal);
+			return await runPageAction(tab, command, scope, check, signal);
 		} catch (error) {
 			// The page's own answer can come before the news of its successor.
 			if (seen !== undefined && String(error).includes("context was destroyed")) throw new Error(changed);
 			throw error;
 		}
 	}
+}
+
+function httpOrigin(raw: string): string | undefined {
+	try {
+		const parsed = new URL(raw);
+		return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function withCdpSession(page: Page, fn: (cdp: CDPSession) => Promise<void>) {
+	const cdp = await page.context().newCDPSession(page);
+	try {
+		await fn(cdp);
+	} finally {
+		await cdp.detach().catch(() => {});
+	}
+}
+
+async function runPageAction(
+	tab: Tab,
+	command: Command,
+	scope: Scope,
+	check: (frames: Frame[]) => void,
+	signal?: AbortSignal,
+): Promise<Reply> {
+	try {
+		const reply = await pageAction(tab, command, scope, check, signal);
+		if (command.action === "reload") tab.blocked = undefined;
+		return reply;
+	} catch (error) {
+		if (isBlockedError(error)) tab.blocked = error.message;
+		throw error;
+	}
+}
+
+export function browserLaunchOptions(env: NodeJS.ProcessEnv = process.env) {
+	const unmute = env.PI_ROAM_BROWSER_UNMUTE === "1";
+	return {
+		channel: "chromium" as const,
+		chromiumSandbox: true,
+		viewport,
+		headless: true,
+		// Playwright adds --mute-audio for headless launches by default; keep Chromium muted unless
+		// PI_ROAM_BROWSER_UNMUTE=1 is explicitly set.
+		...(unmute ? { ignoreDefaultArgs: ["--mute-audio"] } : {}),
+	};
 }
 
 export class BrowserEngine {
@@ -466,14 +590,9 @@ export class BrowserEngine {
 		if (!project) {
 			const profile = join(this.root, createHash("sha256").update(scope.project).digest("hex"));
 			project = new Project(
-				() =>
-					this.chromium.launchPersistentContext(profile, {
-						channel: "chromium",
-						chromiumSandbox: true,
-						viewport,
-						headless: true,
-					}),
+				() => this.chromium.launchPersistentContext(profile, browserLaunchOptions()),
 				this.idleMs,
+				profile,
 			);
 			this.projects.set(scope.project, project);
 		}

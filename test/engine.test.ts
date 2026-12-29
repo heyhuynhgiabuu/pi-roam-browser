@@ -724,15 +724,19 @@ test("uploads and downloads are regular project files only, with no overwrite or
 	assert.equal(await readFile(join(folder, "in.txt"), "utf8"), "from project");
 });
 
-test("pane polling does not keep an idle profile alive or end a pause", async (t) => {
-	const { url, state, human, run } = await fixture(t, 2000);
+test("pane polling does not keep an idle profile alive, and pause suspends idle timeout until resume", async (t) => {
+	const { url, state, human, run } = await fixture(t, 2500);
 	await human({ action: "navigate", url });
 	await human({ action: "pause" });
 	assert.equal((await state()).tabs.length, 1);
-	const closed = await until(state, (s) => s.tabs.length === 0);
-	assert.equal(closed.control, "paused");
+	await delay(2800);
+	const paused = await state();
+	assert.equal(paused.tabs.length, 1);
+	assert.equal(paused.control, "paused");
 	await assert.rejects(run({ action: "new" }), /paused/);
 	await human({ action: "resume" });
+	const closed = await until(state, (s) => s.tabs.length === 0);
+	assert.equal(closed.control, "idle");
 	await run({ action: "new" });
 	assert.equal((await state()).tabs.length, 1);
 });

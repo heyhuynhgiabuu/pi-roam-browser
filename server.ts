@@ -56,8 +56,16 @@ export default defineFacet((host) => {
 							installer.start();
 							return answer({ installation: installer.required });
 						}
-						if ((command.action === "upload" || command.action === "download" || isQaAction(command.action)) && !scope.files)
-							throw new Error("File transfer and QA evidence recording need hands-on access to This device.");
+						if (
+							(command.action === "upload" ||
+								command.action === "download" ||
+								command.action === "clearData" ||
+								isQaAction(command.action)) &&
+							!scope.files
+						)
+							throw new Error(
+								"File transfer, clearing browser data, and QA evidence recording need hands-on access to This device.",
+							);
 						const installation = installer.required;
 						if (installation) return answer({ installation });
 						return answer(await engine.run(scope, command));

@@ -154,15 +154,15 @@ it("opens an agent-controlled browser beside chat, shares it, pauses Pi and stag
 		await screen.click();
 		await page.locator(`input[aria-label="Address"][value="${url}/review"]`).waitFor();
 
-		// Run the same script before and after Resume; the fixture records the real side effect.
-		const resume = page.getByRole("button", { name: "Resume" });
-		assert.equal(await resume.count(), 0);
+		// Run the same script before and after Hand back; the fixture records the real side effect.
+		const handBack = page.getByRole("button", { name: "Hand back" });
+		assert.equal(await handBack.count(), 0);
 		await page.getByRole("button", { name: "Pause Pi" }).click();
-		await resume.waitFor();
+		await handBack.waitFor();
 		await ask(page, "Evaluate while paused", "First attempt complete");
 		assert.equal(probes, 0);
-		await resume.click();
-		await resume.waitFor({ state: "hidden" });
+		await handBack.click();
+		await handBack.waitFor({ state: "hidden" });
 		await ask(page, "Evaluate after resume", "Second attempt complete");
 		assert.equal(probes, 1);
 

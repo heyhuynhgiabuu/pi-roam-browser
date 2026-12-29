@@ -131,6 +131,7 @@ export const Command = union([
 	obj({ action: lit("inspect"), ...inTab, ...parameters.inspect }),
 	obj({ action: lit("upload"), ...parameters.upload }),
 	obj({ action: lit("download"), ...parameters.download }),
+	obj({ action: lit("clearData"), scope: oneOf("site", "all"), origin: opt(str({ max: 512 })), ...inTab }),
 	obj({ action: lit("qa_start"), ...parameters.qa_start }),
 	obj({ action: lit("qa_navigate"), ...parameters.qa_navigate }),
 	obj({ action: lit("qa_reload"), ...parameters.qa_reload }),
@@ -153,6 +154,8 @@ export type BrowserState = {
 	/** Who acts now: `agent` while one of its calls runs, `paused` while a person keeps agents out. */
 	control: "agent" | "paused" | "idle";
 	revision: number;
+	/** Set when Chrome blocks input into the active tab behind an unseen dialog. */
+	blocked?: string;
 	/** The page as a picture: JPEG while it moves, WebP once it is still. */
 	frame?: Uint8Array<ArrayBuffer>;
 };
