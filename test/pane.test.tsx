@@ -666,6 +666,13 @@ it("filters externalHttpUrl safely and shows external link, blocked banner, stat
 	assert.equal(barLink.getAttribute("target"), "_blank");
 	assert.equal(barLink.getAttribute("rel"), "noopener noreferrer");
 
+	const navForm = barLink.closest("form");
+	assert.ok(navForm);
+	const navControls = [...navForm.querySelectorAll("button, input, a")].map(
+		(el) => el.getAttribute("aria-label") ?? el.textContent?.trim(),
+	);
+	assert.deepEqual(navControls, ["Back", "Forward", "Reload", "Address", "Go", "Open externally"]);
+
 	state.blocked = "Chrome lets no input into this tab.";
 	await page.screen.findByText("Chrome lets no input into this tab.");
 	await click("Reload tab");

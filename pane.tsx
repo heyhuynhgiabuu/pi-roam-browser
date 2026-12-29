@@ -85,64 +85,68 @@ function Navigation({ state, act }: { state: BrowserState; act: Action }) {
 						setDraft(undefined);
 				}}
 			>
-				<button
-					type="button"
-					disabled={!tab}
-					title="Back"
-					aria-label="Back"
-					onClick={() => act({ action: "back", tab: state.active })}
-				>
-					<ChevronLeftIcon />
-				</button>
-				<button
-					type="button"
-					disabled={!tab}
-					title="Forward"
-					aria-label="Forward"
-					onClick={() => act({ action: "forward", tab: state.active })}
-				>
-					<ChevronRightIcon />
-				</button>
-				<button
-					type="button"
-					disabled={!tab}
-					title="Reload"
-					aria-label="Reload"
-					onClick={() => act({ action: "reload", tab: state.active })}
-				>
-					<RefreshIcon size={17} />
-				</button>
-				<input
-					aria-label="Address"
-					placeholder="Enter a URL"
-					autoComplete="off"
-					spellCheck={false}
-					inputMode="url"
-					value={draft ?? (tab?.url === "about:blank" ? "" : (tab?.url ?? ""))}
-					onChange={(e) => setDraft(e.target.value)}
-					onFocus={(e) => e.target.select()}
-					onKeyDown={(e) => {
-						if (e.key === "Escape") {
-							setDraft(undefined);
-							e.currentTarget.blur();
-						}
-					}}
-				/>
-				<button type="submit" disabled={!draft?.trim()}>
-					Go
-				</button>
-				{externalUrl && (
-					<a
-						className={styles.barLink}
-						href={externalUrl}
-						target="_blank"
-						rel="noopener noreferrer"
-						title="Open externally"
-						aria-label="Open externally"
+				<div className={styles.barControls}>
+					<button
+						type="button"
+						disabled={!tab}
+						title="Back"
+						aria-label="Back"
+						onClick={() => act({ action: "back", tab: state.active })}
 					>
-						<OpenInNewIcon size={16} />
-					</a>
-				)}
+						<ChevronLeftIcon />
+					</button>
+					<button
+						type="button"
+						disabled={!tab}
+						title="Forward"
+						aria-label="Forward"
+						onClick={() => act({ action: "forward", tab: state.active })}
+					>
+						<ChevronRightIcon />
+					</button>
+					<button
+						type="button"
+						disabled={!tab}
+						title="Reload"
+						aria-label="Reload"
+						onClick={() => act({ action: "reload", tab: state.active })}
+					>
+						<RefreshIcon size={17} />
+					</button>
+				</div>
+				<div className={styles.barAddress}>
+					<input
+						aria-label="Address"
+						placeholder="Enter a URL"
+						autoComplete="off"
+						spellCheck={false}
+						inputMode="url"
+						value={draft ?? (tab?.url === "about:blank" ? "" : (tab?.url ?? ""))}
+						onChange={(e) => setDraft(e.target.value)}
+						onFocus={(e) => e.target.select()}
+						onKeyDown={(e) => {
+							if (e.key === "Escape") {
+								setDraft(undefined);
+								e.currentTarget.blur();
+							}
+						}}
+					/>
+					<button type="submit" disabled={!draft?.trim()}>
+						Go
+					</button>
+					{externalUrl && (
+						<a
+							className={styles.barLink}
+							href={externalUrl}
+							target="_blank"
+							rel="noopener noreferrer"
+							title="Open externally"
+							aria-label="Open externally"
+						>
+							<OpenInNewIcon size={16} />
+						</a>
+					)}
+				</div>
 			</form>
 		</>
 	);
@@ -500,7 +504,7 @@ export function BrowserPane({ run, send }: BrowserProps) {
 					{tool === "files" && <Files act={act} />}
 					{tool === "clear" && (
 						<ClearData
-							key={active}
+							key={`clear-${active}`}
 							state={state}
 							act={act}
 							close={() => setTool((current) => (current === "clear" ? undefined : current))}

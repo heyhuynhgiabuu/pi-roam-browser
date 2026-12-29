@@ -3,7 +3,7 @@
 	--muted: var(--semantic-color-text-secondary);
 	--fill: var(--semantic-color-background-fill-secondary);
 	--accent: var(--semantic-color-background-fill-primary-information);
-	contain: size;
+	container-type: size;
 	display: flex;
 	flex-direction: column;
 	flex: 1;
@@ -49,6 +49,7 @@
 	background: transparent;
 	border: none;
 	display: inline-flex;
+	flex-shrink: 0;
 	align-items: center;
 	justify-content: center;
 	gap: 5px;
@@ -93,6 +94,19 @@
 .bar {
 	border-block: 1px solid var(--line);
 }
+.barControls,
+.barAddress {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.barControls {
+	flex: none;
+}
+.barAddress {
+	flex: 1;
+	min-width: 0;
+}
 .bar input {
 	min-width: 0;
 }
@@ -100,6 +114,7 @@
 	padding: 4px;
 }
 .tabs {
+	min-width: 0;
 	overflow-x: auto;
 	scrollbar-width: thin;
 }
@@ -124,6 +139,7 @@
 .stage,
 .empty {
 	flex: 1;
+	min-width: 0;
 	min-height: 100px;
 	display: flex;
 	align-items: center;
@@ -228,6 +244,18 @@
 	color: var(--muted);
 	padding-inline: 10px;
 }
+.status {
+	flex-wrap: wrap;
+	gap: 4px 8px;
+	padding-block-end: max(4px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+	padding-inline: max(10px, var(--safe-area-inset-left, env(safe-area-inset-left, 0px)))
+		max(10px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+}
+.status span,
+.blocked span {
+	min-width: 0;
+	overflow-wrap: break-word;
+}
 .status span::before {
 	display: inline-block;
 	content: "";
@@ -292,9 +320,72 @@
 }
 .mutedText {
 	color: var(--muted);
+	min-width: 0;
+	max-width: 100%;
 	overflow-wrap: anywhere;
 }
 .clearWarning {
 	color: var(--semantic-color-text-negative);
+	min-width: 0;
+	max-width: 100%;
 	overflow-wrap: anywhere;
+}
+
+@container (inline-size < 27rem) {
+	.bar {
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	.barControls,
+	.barAddress {
+		gap: 4px;
+	}
+	.barAddress {
+		flex: 1 1 100%;
+	}
+}
+
+@media (width < 48rem) {
+	.pane {
+		container-type: inline-size;
+	}
+	.stage {
+		min-height: clamp(220px, 45dvh, 420px);
+	}
+	.panel {
+		max-height: none;
+		overflow: visible;
+	}
+	/* Pi Roam's mobile .frame:has(> .area .stripView) already pads safe-area-inset-bottom. */
+	.status {
+		padding-block-end: 4px;
+	}
+}
+
+@media (pointer: coarse) {
+	.pane :is(input, textarea, select) {
+		font-size: max(1rem, 16px);
+	}
+	.pane :is(button, input, select),
+	.barLink,
+	.blockedLink {
+		min-height: 44px;
+	}
+	.pane button,
+	.barLink,
+	.blockedLink {
+		min-width: 44px;
+	}
+	.pane .anchor button {
+		min-width: 24px;
+		min-height: 24px;
+	}
+	.pane .tabs button:first-child,
+	.pane .note button:first-child {
+		min-width: 0;
+	}
+	.tabs > div {
+		min-width: 112px;
+		flex: 0 1 180px;
+	}
 }
